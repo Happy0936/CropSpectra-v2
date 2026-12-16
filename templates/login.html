@@ -150,10 +150,12 @@ nav h1 {
       <button type="submit">Login</button>
     </form>
 
-    <!-- ✔ NEW USERS HINT -->
+    <!-- ✔ DEMO ACCOUNT HINT -->
+    {% if demo_enabled %}
     <p style="margin-top: 15px; font-size: 14px; color: #86eccf;">
-      💡 New here? <a href="{{ url_for('signup') }}">Create a free account</a> to start predicting.
+      💡 Quick Access (demo account): <b>crop</b> / <b>crop</b>
     </p>
+    {% endif %}
 
     <!-- ✔ BACK BUTTON -->
     <a href="javascript:history.back()" class="back-btn">⬅ Back</a>

@@ -41,7 +41,7 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Open http://127.0.0.1:5000, **sign up** for an account, log in, and go to **Predict**.
+Open http://127.0.0.1:5000, log in with the demo account **`crop` / `crop`** (or sign up for your own), and go to **Predict**.
 
 Translation and speech need internet.
 
@@ -52,6 +52,7 @@ Translation and speech need internet.
 | `SECRET_KEY` | Signs login sessions. **Set this in production.** If unset, a random key is made at start-up (users are logged out on restart). |
 | `PORT` | Port to listen on (default 5000). |
 | `FLASK_DEBUG` | Set to `1` for debug mode locally. Never in production. |
+| `DEMO_LOGIN` | Set to `0` to remove the `crop` / `crop` demo account. On by default. |
 
 ---
 
@@ -92,7 +93,7 @@ CropSpectra-v2/
 - Feature vectors are stored pre-normalised as float16 `.npy` (16 MB instead of a 32 MB pickle); scikit-learn and TensorFlow are no longer needed to run the app.
 
 **Security fixes**
-- Removed the hardcoded `crop` / `crop` login that let anyone in.
+- The hardcoded `crop` / `crop` bypass in the login code is replaced by a normal demo account (bcrypt-hashed, re-created at start-up, can be switched off with `DEMO_LOGIN=0`).
 - The session secret key comes from `SECRET_KEY` instead of the public `"supersecretkey"`.
 - Uploads: file names are sanitised (`secure_filename`) and given a random prefix (no path tricks, no users overwriting each other's images); only image types are accepted; 8 MB size limit; unreadable images give a friendly error.
 - Every speech request gets its own audio file, so users no longer hear each other's results. Old audio files are deleted after an hour.

@@ -44,7 +44,7 @@ FEEDBACK_FILE = os.path.join(BASE_DIR, "feedback.csv")
 
 @app.context_processor
 def inject_user():
-    return dict(user=session.get("user"))
+    return dict(user=session.get("user"), demo_enabled=DEMO_ENABLED)
 
 
 # ---------------- DATABASE SETUP ----------------
@@ -64,7 +64,30 @@ def init_db():
     conn.close()
 
 
+# Shared demo account so visitors can try the app without signing up.
+# It is an ordinary user (bcrypt-hashed password), re-created on every start
+# because free hosting wipes users.db on restart. Set DEMO_LOGIN=0 to disable.
+DEMO_USERNAME = "crop"
+DEMO_PASSWORD = "crop"
+DEMO_ENABLED = os.environ.get("DEMO_LOGIN", "1") != "0"
+
+
+def ensure_demo_user():
+    if not DEMO_ENABLED:
+        return
+    conn = sqlite3.connect(DB_NAME)
+    if not conn.execute("SELECT 1 FROM users WHERE username=?", (DEMO_USERNAME,)).fetchone():
+        hashed = bcrypt.hashpw(DEMO_PASSWORD.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        conn.execute(
+            "INSERT INTO users (name, username, email, password) VALUES (?, ?, ?, ?)",
+            ("Demo User", DEMO_USERNAME, "demo@cropspectra.local", hashed),
+        )
+        conn.commit()
+    conn.close()
+
+
 init_db()
+ensure_demo_user()
 
 
 # ---------------- LOAD ML MODELS ----------------
@@ -236,7 +259,7 @@ def login():
         conn = sqlite3.connect(DB_NAME)
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT username, password FROM users WHERE username=? OR email=?",
+            "SELECT username, password FROM users WHERE username=? COLLATE NOCASE OR email=? COLLATE NOCASE",
             (username_email, username_email),
         )
         user = cursor.fetchone()
