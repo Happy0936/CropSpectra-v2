@@ -29,6 +29,11 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # 8 MB per upload
 
+# On Hugging Face Spaces (which sets SPACE_ID) the app is shown inside an
+# iframe on huggingface.co, so the login cookie must be allowed cross-site.
+if os.environ.get("SPACE_ID"):
+    app.config.update(SESSION_COOKIE_SAMESITE="None", SESSION_COOKIE_SECURE=True)
+
 UPLOAD_DIR = os.path.join(BASE_DIR, "static", "uploads")
 AUDIO_DIR = os.path.join(BASE_DIR, "static", "audio")
 os.makedirs(UPLOAD_DIR, exist_ok=True)

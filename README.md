@@ -1,3 +1,14 @@
+---
+title: CropSpectra
+emoji: 🌾
+colorFrom: green
+colorTo: yellow
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: Detect tomato, potato and pepper leaf diseases from a photo
+---
+
 # 🌾 CropSpectra v2 - AI-Powered Crop Disease Detection
 
 **CropSpectra** detects diseases in **Tomato, Potato and Bell Pepper** leaves from a photo, using a deep-learning model (MobileNetV2 transfer learning) trained on the PlantVillage dataset. Results can be read aloud and translated into Hindi, Bengali, Marathi and Bhojpuri.
@@ -66,6 +77,7 @@ CropSpectra-v2/
 ├── disease_info.json       # Description / symptoms / treatment / prevention per class
 ├── generate_classes.py     # Builds classes.json from a dataset folder
 ├── requirements.txt
+├── Dockerfile              # Hugging Face Spaces / any Docker host
 ├── Procfile, runtime.txt   # Render / Heroku deployment
 ├── templates/              # HTML pages
 └── static/                 # CSS; uploads/ and audio/ are created at runtime
@@ -99,9 +111,23 @@ CropSpectra-v2/
 - Removed unused dependencies (pandas, opencv, keras, libclang), the unused `train_labels.pkl`, and the stray `tempCodeRunnerFile.py`.
 - Upload/audio folders are created at start-up, so the app also works under gunicorn.
 
-## 🚧 Deployment note
+## ☁️ Deployment (Hugging Face Spaces)
 
-On Render's free tier (512 MB RAM), TensorFlow plus two MobileNetV2 models and the feature file don't fit, so prediction can fail there. Locally it works fine. To make it fit, convert the model to TensorFlow Lite.
+The app runs on a free **Docker Space** on Hugging Face (16 GB RAM, enough for TensorFlow). The `Dockerfile` and the settings block at the top of this README are all a Space needs:
+
+1. Create a Space at https://huggingface.co/new-space with **SDK: Docker** (blank template).
+2. In the Space's **Settings → Variables and secrets**, add a secret `SECRET_KEY` with a long random value.
+3. Upload this folder to the Space (the `hf` tool handles the large model files):
+   ```bash
+   pip install -U huggingface_hub
+   hf auth login                      # paste a token with write access
+   hf upload <your-username>/<space-name> . . --repo-type space --exclude ".git/*"
+   ```
+   Hugging Face then builds the Docker image and starts the app (first build takes about 5-10 minutes).
+
+Accounts and feedback are stored in files inside the container, so they are **reset whenever the Space restarts or rebuilds**. A free Space also sleeps after 48 hours without visitors and takes a minute to wake up.
+
+Render's free tier (512 MB RAM) is too small for TensorFlow plus two MobileNetV2 models, so predictions fail there.
 
 ## 🙏 Acknowledgments
 
