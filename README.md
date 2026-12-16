@@ -127,3 +127,8 @@ The `Dockerfile` also runs the app on any Docker host.
 ## 🙏 Acknowledgments
 
 PlantVillage dataset · TensorFlow & Keras · Flask · gTTS · deep-translator
+
+
+## Author
+
+**Happy Kumari** ([@Happy0936](https://github.com/Happy0936))
