@@ -4,6 +4,8 @@
 
 This is a cleaned-up and bug-fixed version of the original [CropSpectra_](https://github.com/Happy0936/CropSpectra_) project. See [What changed in v2](#-what-changed-in-v2).
 
+🌐 **Live app:** https://cropspectra-v2.onrender.com (demo login: `crop` / `crop`; the free server sleeps when idle, so the first load can take up to a minute)
+
 🎬 **Demo video:** [Google Drive](https://drive.google.com/file/d/1mtTWTxgSH-9ywMLUkEI0A8AfShqNm6MB/view?usp=sharing)
 
 ---
@@ -14,7 +16,7 @@ This is a cleaned-up and bug-fixed version of the original [CropSpectra_](https:
 - **"Is this a crop leaf?" check**: images that don't look like any training image are rejected instead of getting a random disease
 - **Disease details**: description, symptoms, treatment and prevention for every class
 - **Text-to-speech**: listen to the result (gTTS)
-- **Translation**: Hindi, Bengali, Marathi, Bhojpuri, with speech for each. Uses Google Translate, falls back to the free MyMemory API when Google rate-limits the server, and caches every translation
+- **Translation**: Hindi, Bengali, Marathi, Bhojpuri, with speech for each. Disease texts use built-in translations (in `translations/`), so they work instantly with no outside service; any other text goes to Google Translate, then the free MyMemory API
 - **User accounts**: sign up / log in, passwords hashed with bcrypt
 
 ## 🌱 Supported classes
