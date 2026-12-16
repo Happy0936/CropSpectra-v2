@@ -1,25 +1,21 @@
 import csv
 import json
 import os
-import pickle
 import secrets
 import sqlite3
 import time
 import uuid
 
+import threading
+
 import bcrypt
 import numpy as np
-import tensorflow as tf
+from ai_edge_litert.interpreter import Interpreter
 from deep_translator import GoogleTranslator
 from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
 from gtts import gTTS
-from sklearn.metrics.pairwise import cosine_similarity
-from tensorflow.keras.applications.mobilenet_v2 import MobileNetV2, preprocess_input
-from tensorflow.keras.preprocessing import image
+from PIL import Image
 from werkzeug.utils import secure_filename
-
-tf.config.threading.set_intra_op_parallelism_threads(1)
-tf.config.threading.set_inter_op_parallelism_threads(1)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,11 +73,24 @@ def load_json(name):
         return json.load(f)
 
 
-model = tf.keras.models.load_model(os.path.join(BASE_DIR, "crop_disease_model.h5"))
+# crop_disease_model.tflite is crop_disease_model.h5 converted with
+# tools/convert_to_tflite.py. It returns two outputs from one pass:
+#   - the 17 class probabilities
+#   - the 1280-number MobileNetV2 feature vector of the image, used for the
+#     "is this a crop leaf at all?" check (the classifier's MobileNetV2 is the
+#     frozen ImageNet model, so these are the same features as before).
+# Using LiteRT instead of full TensorFlow keeps memory well under 512 MB.
+interpreter = Interpreter(model_path=os.path.join(BASE_DIR, "crop_disease_model.tflite"), num_threads=1)
+interpreter.allocate_tensors()
+_input = interpreter.get_input_details()[0]
+_outputs = {int(d["shape"][-1]): d["index"] for d in interpreter.get_output_details()}
+interpreter_lock = threading.Lock()  # one interpreter, shared by gunicorn threads
+
 class_names = load_json("classes.json")
 disease_info = load_json("disease_info.json")
-with open(os.path.join(BASE_DIR, "train_features.pkl"), "rb") as f:
-    train_features = pickle.load(f)
+# Feature vectors of the 6,370 training images, already normalised to length 1
+# (float16 to halve memory), so cosine similarity is a single matrix product.
+train_features = np.load(os.path.join(BASE_DIR, "train_features.npy"))
 
 # The model was trained with 17 output classes, but two of them are not crop
 # classes: ".ipynb_checkpoints" and "PlantVillage" were stray folders in the
@@ -89,9 +98,6 @@ with open(os.path.join(BASE_DIR, "train_features.pkl"), "rb") as f:
 # with one of the 15 real crop/disease classes.
 NON_CROP_CLASSES = {".ipynb_checkpoints", "PlantVillage"}
 VALID_CLASS_MASK = np.array([name not in NON_CROP_CLASSES for name in class_names])
-
-feature_model = MobileNetV2(weights="imagenet", include_top=False, pooling="avg")
-feature_model.trainable = False
 
 SIMILARITY_THRESHOLD = 0.6
 
@@ -123,17 +129,28 @@ def pretty_name(class_name):
     return DISPLAY_NAMES.get(class_name, class_name)
 
 
-def predict_image(filepath):
-    img = image.load_img(filepath, target_size=(224, 224))
-    batch = preprocess_input(np.expand_dims(image.img_to_array(img), axis=0))
+def load_image(filepath):
+    """Read an image as a 1x224x224x3 batch scaled to [-1, 1] (MobileNetV2 preprocessing)."""
+    with Image.open(filepath) as img:
+        img = img.convert("RGB").resize((224, 224), Image.NEAREST)
+        x = np.asarray(img, dtype=np.float32)
+    return (x / 127.5 - 1.0)[np.newaxis]
 
-    probs = model.predict(batch, verbose=0)[0]
+
+def predict_image(filepath):
+    batch = load_image(filepath)
+    with interpreter_lock:
+        interpreter.set_tensor(_input["index"], batch)
+        interpreter.invoke()
+        probs = interpreter.get_tensor(_outputs[len(class_names)])[0].copy()
+        embedding = interpreter.get_tensor(_outputs[1280])[0].copy()
+
     probs = np.where(VALID_CLASS_MASK, probs, 0.0)
     probs = probs / probs.sum()
     index = int(np.argmax(probs))
 
-    embedding = feature_model.predict(batch, verbose=0)
-    max_similarity = float(np.max(cosine_similarity(embedding, train_features)))
+    embedding = embedding / (np.linalg.norm(embedding) or 1.0)
+    max_similarity = float(np.max(train_features @ embedding.astype(np.float16)))
     return class_names[index], float(probs[index]), max_similarity
 
 

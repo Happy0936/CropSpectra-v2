@@ -1,17 +1,6 @@
----
-title: CropSpectra
-emoji: 🌾
-colorFrom: green
-colorTo: yellow
-sdk: docker
-app_port: 7860
-pinned: false
-short_description: Detect tomato, potato and pepper leaf diseases from a photo
----
-
 # 🌾 CropSpectra v2 - AI-Powered Crop Disease Detection
 
-**CropSpectra** detects diseases in **Tomato, Potato and Bell Pepper** leaves from a photo, using a deep-learning model (MobileNetV2 transfer learning) trained on the PlantVillage dataset. Results can be read aloud and translated into Hindi, Bengali, Marathi and Bhojpuri.
+**CropSpectra** detects diseases in **Tomato, Potato and Bell Pepper** leaves from a photo, using a deep-learning model (MobileNetV2 transfer learning) trained on the PlantVillage dataset, served with lightweight TensorFlow Lite (LiteRT) so it runs in about 100 MB of RAM. Results can be read aloud and translated into Hindi, Bengali, Marathi and Bhojpuri.
 
 This is a cleaned-up and bug-fixed version of the original [CropSpectra_](https://github.com/Happy0936/CropSpectra_) project. See [What changed in v2](#-what-changed-in-v2).
 
@@ -40,7 +29,7 @@ This is a cleaned-up and bug-fixed version of the original [CropSpectra_](https:
 
 ## 🛠️ Run it locally
 
-Needs **Python 3.9 - 3.11** (TensorFlow 2.13 does not support newer versions).
+Needs **Python 3.10 - 3.12** (3.11 recommended).
 
 ```bash
 git clone https://github.com/Happy0936/CropSpectra-v2.git
@@ -54,7 +43,7 @@ python app.py
 
 Open http://127.0.0.1:5000, **sign up** for an account, log in, and go to **Predict**.
 
-The first start downloads the MobileNetV2 ImageNet weights (~9 MB) and needs internet. Translation and speech also need internet.
+Translation and speech need internet.
 
 ### Environment variables
 
@@ -70,15 +59,17 @@ The first start downloads the MobileNetV2 ImageNet weights (~9 MB) and needs int
 
 ```
 CropSpectra-v2/
-├── app.py                  # Flask app: routes, prediction, TTS, translation
-├── crop_disease_model.h5   # Trained classifier (MobileNetV2 + Dense layers)
-├── train_features.pkl      # MobileNetV2 feature vectors of the training images (for the "is this a leaf?" check)
-├── classes.json            # Model output index -> class name (17 entries, see below)
+├── app.py                     # Flask app: routes, prediction, TTS, translation
+├── crop_disease_model.tflite  # The model the app runs (TensorFlow Lite, 4.8 MB)
+├── crop_disease_model.h5      # Original trained Keras model (MobileNetV2 + Dense layers)
+├── train_features.npy         # Feature vectors of the 6,370 training images (for the "is this a leaf?" check)
+├── classes.json               # Model output index -> class name (17 entries, see below)
 ├── disease_info.json       # Description / symptoms / treatment / prevention per class
 ├── generate_classes.py     # Builds classes.json from a dataset folder
+├── tools/convert_to_tflite.py  # Re-creates the .tflite model from the .h5 after retraining
 ├── requirements.txt
-├── Dockerfile              # Hugging Face Spaces / any Docker host
-├── Procfile, runtime.txt   # Render / Heroku deployment
+├── render.yaml             # Render deployment (Blueprint)
+├── Procfile, Dockerfile    # Heroku-style / Docker hosts
 ├── templates/              # HTML pages
 └── static/                 # CSS; uploads/ and audio/ are created at runtime
 ```
@@ -96,6 +87,10 @@ CropSpectra-v2/
 - Shows a confidence percentage and readable class names (`Tomato - Early Blight` instead of `Tomato_Early_blight`).
 - The image is preprocessed once and shared by both models.
 
+**Lighter deployment**
+- The model runs with TensorFlow Lite (LiteRT) instead of full TensorFlow. The classifier's own MobileNetV2 already produces the features for the "is this a leaf?" check, so the second MobileNetV2 is gone. Memory drops from over 512 MB to about 100 MB, with the same predictions.
+- Feature vectors are stored pre-normalised as float16 `.npy` (16 MB instead of a 32 MB pickle); scikit-learn and TensorFlow are no longer needed to run the app.
+
 **Security fixes**
 - Removed the hardcoded `crop` / `crop` login that let anyone in.
 - The session secret key comes from `SECRET_KEY` instead of the public `"supersecretkey"`.
@@ -111,23 +106,19 @@ CropSpectra-v2/
 - Removed unused dependencies (pandas, opencv, keras, libclang), the unused `train_labels.pkl`, and the stray `tempCodeRunnerFile.py`.
 - Upload/audio folders are created at start-up, so the app also works under gunicorn.
 
-## ☁️ Deployment (Hugging Face Spaces)
+## ☁️ Deployment (Render, free plan)
 
-The app runs on a free **Docker Space** on Hugging Face (16 GB RAM, enough for TensorFlow). The `Dockerfile` and the settings block at the top of this README are all a Space needs:
+The app fits Render's free plan (512 MB RAM): it uses about 100 MB.
 
-1. Create a Space at https://huggingface.co/new-space with **SDK: Docker** (blank template).
-2. In the Space's **Settings → Variables and secrets**, add a secret `SECRET_KEY` with a long random value.
-3. Upload this folder to the Space (the `hf` tool handles the large model files):
-   ```bash
-   pip install -U huggingface_hub
-   hf auth login                      # paste a token with write access
-   hf upload <your-username>/<space-name> . . --repo-type space --exclude ".git/*"
-   ```
-   Hugging Face then builds the Docker image and starts the app (first build takes about 5-10 minutes).
+1. Sign in at https://dashboard.render.com with GitHub.
+2. Click **New → Blueprint**, pick this repository, and click **Apply**. `render.yaml` sets everything up, including a random `SECRET_KEY`.
+3. Wait for the build (about 3-5 minutes); the app's URL is shown at the top of the service page.
 
-Accounts and feedback are stored in files inside the container, so they are **reset whenever the Space restarts or rebuilds**. A free Space also sleeps after 48 hours without visitors and takes a minute to wake up.
+Things to know about the free plan:
+- The app **sleeps after 15 minutes without visitors**; the next visit takes about a minute to wake it up.
+- The disk is not permanent: **accounts and feedback are wiped** on every restart or redeploy. For permanent accounts, connect a database (e.g. Render PostgreSQL).
 
-Render's free tier (512 MB RAM) is too small for TensorFlow plus two MobileNetV2 models, so predictions fail there.
+The `Dockerfile` also runs the app on any Docker host.
 
 ## 🙏 Acknowledgments
 
