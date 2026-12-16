@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import os
 import secrets
 import sqlite3
@@ -11,7 +12,7 @@ import threading
 import bcrypt
 import numpy as np
 from ai_edge_litert.interpreter import Interpreter
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
 from gtts import gTTS
 from PIL import Image
@@ -394,30 +395,97 @@ def translate_text():
     if target_lang not in SUPPORTED_LANGUAGES:
         return jsonify({"error": "Unsupported language."}), 400
 
-    translator = GoogleTranslator(source="en", target=target_lang)
-
-    # Everything goes out in ONE request, one item per line: Google allows
-    # only ~5 requests per second, and one request per field hit that limit.
     symptoms = [as_text(s) for s in data.get("symptoms") or []]
     fields = ["prediction", "description", "treatment", "prevention"]
-    lines = [as_text(data.get(k)) for k in fields] + symptoms
-    lines = [" ".join(line.split()) or "-" for line in lines]  # one line each, none empty
+    lines = [" ".join(as_text(data.get(k)).split()) for k in fields] + [" ".join(s.split()) for s in symptoms]
 
     try:
-        result = translator.translate("\n".join(lines)).split("\n")
-        if len(result) != len(lines):  # line structure lost: translate one by one
-            result = []
-            for line in lines:
-                result.append(translator.translate(line))
-                time.sleep(0.25)
-        result = ["" if src == "-" else out.strip() for src, out in zip(lines, result)]
-
-        translated = dict(zip(fields, result[:len(fields)]))
-        translated["symptoms"] = result[len(fields):]
-        return jsonify({"success": True, "translated": translated})
+        result = translate_lines(lines, target_lang)
     except Exception as e:
         print(f"Translation Error: {e}")
-        return jsonify({"error": "Translation service temporarily unavailable. Please try again."}), 500
+        return jsonify({"error": "Translation service is busy right now. Please try again in a minute."}), 503
+
+    translated = dict(zip(fields, result[:len(fields)]))
+    translated["symptoms"] = result[len(fields):]
+    return jsonify({"success": True, "translated": translated})
+
+
+# Translations are cached in memory: disease texts are the same for every user,
+# so each one only has to be translated once per language.
+_translation_cache = {}
+MYMEMORY_CODES = {"hi": "hi-IN", "bn": "bn-IN", "mr": "mr-IN", "bho": "bho-IN"}
+MYMEMORY_MAX_CHARS = 450  # MyMemory accepts at most 500 characters per request
+GOOGLE_RETRY_AFTER_SECONDS = 10 * 60
+_google_blocked_until = 0.0
+
+
+def translate_lines(lines, target_lang):
+    """Translate a list of English strings. Uses Google first; if Google refuses
+    (it often rate-limits cloud servers), falls back to the MyMemory API."""
+    todo = [line for line in dict.fromkeys(lines) if line and (target_lang, line) not in _translation_cache]
+    if todo:
+        global _google_blocked_until
+        done = None
+        if time.time() >= _google_blocked_until:
+            try:
+                done = _translate_google(todo, target_lang)
+            except Exception as e:
+                # Google refused: don't waste time on it again for a while.
+                _google_blocked_until = time.time() + GOOGLE_RETRY_AFTER_SECONDS
+                print(f"Google Translate failed ({type(e).__name__}), using MyMemory")
+        if done is None:
+            done = _translate_mymemory(todo, target_lang)
+        for src, out in zip(todo, done):
+            _translation_cache[(target_lang, src)] = out
+    return [_translation_cache.get((target_lang, line), "") if line else "" for line in lines]
+
+
+def _translate_google(lines, target_lang):
+    translator = GoogleTranslator(source="en", target=target_lang)
+    # One request, one item per line: Google allows only ~5 requests per second.
+    result = translator.translate("\n".join(lines)).split("\n")
+    if len(result) != len(lines):  # line structure lost: translate one by one
+        result = []
+        for line in lines:
+            result.append(translator.translate(line))
+            time.sleep(0.25)
+    return [out.strip() for out in result]
+
+
+def _split_for_mymemory(text):
+    """Split text into pieces under MyMemory's length limit, at sentence ends where possible."""
+    pieces, current = [], ""
+    for sentence in re.split(r"(?<=[.;!?])\s+", text):
+        while len(sentence) > MYMEMORY_MAX_CHARS:  # very long sentence: cut at a space
+            cut = sentence.rfind(" ", 0, MYMEMORY_MAX_CHARS)
+            cut = cut if cut > 0 else MYMEMORY_MAX_CHARS
+            pieces.append(sentence[:cut])
+            sentence = sentence[cut:].strip()
+        if current and len(current) + 1 + len(sentence) > MYMEMORY_MAX_CHARS:
+            pieces.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}".strip()
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _translate_mymemory(lines, target_lang):
+    # Optional: set MYMEMORY_EMAIL to raise MyMemory's free limit from 5,000 to 50,000 characters a day.
+    translator = MyMemoryTranslator(
+        source="en-GB", target=MYMEMORY_CODES[target_lang], email=os.environ.get("MYMEMORY_EMAIL") or None
+    )
+    result = []
+    for line in lines:
+        parts = []
+        for piece in _split_for_mymemory(line):
+            out = translator.translate(piece) or ""
+            if "MYMEMORY WARNING" in out.upper():  # daily free quota used up
+                raise RuntimeError("MyMemory daily limit reached")
+            parts.append(out.strip())
+        result.append(" ".join(parts))
+    return result
 
 
 # ---------------- TRANSLATED TEXT TO SPEECH ----------------

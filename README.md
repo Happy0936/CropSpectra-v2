@@ -14,7 +14,7 @@ This is a cleaned-up and bug-fixed version of the original [CropSpectra_](https:
 - **"Is this a crop leaf?" check**: images that don't look like any training image are rejected instead of getting a random disease
 - **Disease details**: description, symptoms, treatment and prevention for every class
 - **Text-to-speech**: listen to the result (gTTS)
-- **Translation**: Hindi, Bengali, Marathi, Bhojpuri, with speech for each
+- **Translation**: Hindi, Bengali, Marathi, Bhojpuri, with speech for each. Uses Google Translate, falls back to the free MyMemory API when Google rate-limits the server, and caches every translation
 - **User accounts**: sign up / log in, passwords hashed with bcrypt
 
 ## 🌱 Supported classes
@@ -53,6 +53,7 @@ Translation and speech need internet.
 | `PORT` | Port to listen on (default 5000). |
 | `FLASK_DEBUG` | Set to `1` for debug mode locally. Never in production. |
 | `DEMO_LOGIN` | Set to `0` to remove the `crop` / `crop` demo account. On by default. |
+| `MYMEMORY_EMAIL` | Optional. Your email, sent to the MyMemory translation API to raise its free limit from 5,000 to 50,000 characters a day. |
 
 ---
 
