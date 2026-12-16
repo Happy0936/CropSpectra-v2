@@ -1,0 +1,433 @@
+import csv
+import json
+import os
+import pickle
+import secrets
+import sqlite3
+import time
+import uuid
+
+import bcrypt
+import numpy as np
+import tensorflow as tf
+from deep_translator import GoogleTranslator
+from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
+from gtts import gTTS
+from sklearn.metrics.pairwise import cosine_similarity
+from tensorflow.keras.applications.mobilenet_v2 import MobileNetV2, preprocess_input
+from tensorflow.keras.preprocessing import image
+from werkzeug.utils import secure_filename
+
+tf.config.threading.set_intra_op_parallelism_threads(1)
+tf.config.threading.set_inter_op_parallelism_threads(1)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+app = Flask(__name__)
+# Set SECRET_KEY in the environment in production. Without it a random key is
+# generated at start-up, which is safe but logs everyone out on each restart.
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # 8 MB per upload
+
+UPLOAD_DIR = os.path.join(BASE_DIR, "static", "uploads")
+AUDIO_DIR = os.path.join(BASE_DIR, "static", "audio")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(AUDIO_DIR, exist_ok=True)
+
+ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "bmp", "webp"}
+AUDIO_MAX_AGE_SECONDS = 60 * 60
+
+DB_NAME = os.path.join(BASE_DIR, "users.db")
+FEEDBACK_FILE = os.path.join(BASE_DIR, "feedback.csv")
+
+
+@app.context_processor
+def inject_user():
+    return dict(user=session.get("user"))
+
+
+# ---------------- DATABASE SETUP ----------------
+def init_db():
+    conn = sqlite3.connect(DB_NAME)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT,
+            username TEXT UNIQUE,
+            email TEXT UNIQUE,
+            password TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+
+init_db()
+
+
+# ---------------- LOAD ML MODELS ----------------
+def load_json(name):
+    with open(os.path.join(BASE_DIR, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+model = tf.keras.models.load_model(os.path.join(BASE_DIR, "crop_disease_model.h5"))
+class_names = load_json("classes.json")
+disease_info = load_json("disease_info.json")
+with open(os.path.join(BASE_DIR, "train_features.pkl"), "rb") as f:
+    train_features = pickle.load(f)
+
+# The model was trained with 17 output classes, but two of them are not crop
+# classes: ".ipynb_checkpoints" and "PlantVillage" were stray folders in the
+# dataset directory. They are masked out so the model can only ever answer
+# with one of the 15 real crop/disease classes.
+NON_CROP_CLASSES = {".ipynb_checkpoints", "PlantVillage"}
+VALID_CLASS_MASK = np.array([name not in NON_CROP_CLASSES for name in class_names])
+
+feature_model = MobileNetV2(weights="imagenet", include_top=False, pooling="avg")
+feature_model.trainable = False
+
+SIMILARITY_THRESHOLD = 0.6
+
+
+def allowed_file(filename):
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+DISPLAY_NAMES = {
+    "Pepper__bell___Bacterial_spot": "Bell Pepper - Bacterial Spot",
+    "Pepper__bell___healthy": "Bell Pepper - Healthy",
+    "Potato___Early_blight": "Potato - Early Blight",
+    "Potato___Late_blight": "Potato - Late Blight",
+    "Potato___healthy": "Potato - Healthy",
+    "Tomato_Bacterial_spot": "Tomato - Bacterial Spot",
+    "Tomato_Early_blight": "Tomato - Early Blight",
+    "Tomato_Late_blight": "Tomato - Late Blight",
+    "Tomato_Leaf_Mold": "Tomato - Leaf Mold",
+    "Tomato_Septoria_leaf_spot": "Tomato - Septoria Leaf Spot",
+    "Tomato_Spider_mites_Two_spotted_spider_mite": "Tomato - Spider Mites (Two-spotted)",
+    "Tomato__Target_Spot": "Tomato - Target Spot",
+    "Tomato__Tomato_YellowLeaf__Curl_Virus": "Tomato - Yellow Leaf Curl Virus",
+    "Tomato__Tomato_mosaic_virus": "Tomato - Mosaic Virus",
+    "Tomato_healthy": "Tomato - Healthy",
+}
+
+
+def pretty_name(class_name):
+    return DISPLAY_NAMES.get(class_name, class_name)
+
+
+def predict_image(filepath):
+    img = image.load_img(filepath, target_size=(224, 224))
+    batch = preprocess_input(np.expand_dims(image.img_to_array(img), axis=0))
+
+    probs = model.predict(batch, verbose=0)[0]
+    probs = np.where(VALID_CLASS_MASK, probs, 0.0)
+    probs = probs / probs.sum()
+    index = int(np.argmax(probs))
+
+    embedding = feature_model.predict(batch, verbose=0)
+    max_similarity = float(np.max(cosine_similarity(embedding, train_features)))
+    return class_names[index], float(probs[index]), max_similarity
+
+
+def as_text(value):
+    """Turn a string or a list of strings into one readable string."""
+    if isinstance(value, (list, tuple)):
+        return "; ".join(str(v) for v in value if v)
+    return str(value or "")
+
+
+def cleanup_old_audio():
+    cutoff = time.time() - AUDIO_MAX_AGE_SECONDS
+    for name in os.listdir(AUDIO_DIR):
+        path = os.path.join(AUDIO_DIR, name)
+        try:
+            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def make_speech(text, lang):
+    cleanup_old_audio()
+    filename = f"{uuid.uuid4().hex}.mp3"
+    gTTS(text=text, lang=lang, slow=False).save(os.path.join(AUDIO_DIR, filename))
+    return url_for("static", filename=f"audio/{filename}")
+
+
+# ---------------- HOME PAGE ----------------
+@app.route("/")
+def index():
+    return redirect(url_for("home"))
+
+
+@app.route("/home")
+def home():
+    return render_template("home.html")
+
+
+# ---------------- SIGNUP ----------------
+@app.route("/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "POST":
+        name = request.form["name"].strip()
+        username = request.form["username"].strip()
+        email = request.form["email"].strip()
+        password = request.form["password"]
+        confirm_password = request.form["confirm_password"]
+
+        if password != confirm_password:
+            flash("Passwords do not match!", "error")
+            return redirect(url_for("signup"))
+
+        conn = sqlite3.connect(DB_NAME)
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM users WHERE username=? OR email=?", (username, email))
+        if cursor.fetchone():
+            flash("Username or Email already registered!", "error")
+            conn.close()
+            return redirect(url_for("signup"))
+
+        hashed_pw = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+        cursor.execute(
+            "INSERT INTO users (name, username, email, password) VALUES (?, ?, ?, ?)",
+            (name, username, email, hashed_pw),
+        )
+        conn.commit()
+        conn.close()
+
+        flash("Signup successful! Please login.", "success")
+        return redirect(url_for("login"))
+
+    return render_template("signup.html")
+
+
+# ---------------- LOGIN ----------------
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username_email = request.form["username_email"].strip()
+        password = request.form["password"]
+
+        conn = sqlite3.connect(DB_NAME)
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT username, password FROM users WHERE username=? OR email=?",
+            (username_email, username_email),
+        )
+        user = cursor.fetchone()
+        conn.close()
+
+        if user and bcrypt.checkpw(password.encode("utf-8"), user[1].encode("utf-8")):
+            session.clear()
+            session["user"] = user[0]
+            flash(f"Welcome {user[0]}!", "success")
+            return redirect(url_for("home"))
+
+        # Same message whether the user exists or not, so accounts can't be probed.
+        flash("Invalid username/email or password!", "error")
+        return redirect(url_for("login"))
+
+    return render_template("login.html")
+
+
+# ---------------- LOGOUT ----------------
+@app.route("/logout")
+def logout():
+    session.pop("user", None)
+    flash("Logged out successfully!", "success")
+    return redirect(url_for("login"))
+
+
+# ---------------- FORGOT PASSWORD (placeholder) ----------------
+@app.route("/forgot_password")
+def forgot_password():
+    flash("Password reset functionality is not implemented yet.", "error")
+    return redirect(url_for("login"))
+
+
+# ---------------- PREDICT PAGE ----------------
+@app.route("/predict", methods=["GET", "POST"])
+def predict_page():
+    if "user" not in session:
+        flash("Please login first!", "error")
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        file = request.files.get("file")
+        if not file or file.filename == "":
+            flash("No file selected!", "error")
+            return redirect(url_for("predict_page"))
+        if not allowed_file(file.filename):
+            flash("Please upload an image (jpg, jpeg, png, bmp or webp).", "error")
+            return redirect(url_for("predict_page"))
+
+        # Random prefix: users can't overwrite each other's files, and
+        # secure_filename stops names like "../../app.py" escaping the folder.
+        filename = f"{uuid.uuid4().hex}_{secure_filename(file.filename) or 'upload.jpg'}"
+        filepath = os.path.join(UPLOAD_DIR, filename)
+        file.save(filepath)
+
+        try:
+            predicted_class, confidence, max_similarity = predict_image(filepath)
+        except Exception as e:  # unreadable / corrupt image
+            os.remove(filepath)
+            print(f"Prediction error: {e}")
+            flash("Could not read that image. Please try another file.", "error")
+            return redirect(url_for("predict_page"))
+
+        if max_similarity < SIMILARITY_THRESHOLD:
+            prediction = "Not a valid crop image"
+            description = "The uploaded image does not match any trained crop classes."
+            symptoms, treatment, prevention = [], [], []
+            confidence = None
+        else:
+            info = disease_info.get(predicted_class, {})
+            prediction = pretty_name(predicted_class)
+            description = info.get("description", "No description available.")
+            symptoms = info.get("symptoms", [])
+            treatment = info.get("treatment", [])
+            prevention = info.get("prevention", [])
+
+        return render_template(
+            "predict.html",
+            prediction=prediction,
+            confidence=None if confidence is None else round(confidence * 100, 1),
+            description=description,
+            symptoms=symptoms,
+            treatment=treatment,
+            prevention=prevention,
+            img_path=url_for("static", filename=f"uploads/{filename}"),
+        )
+
+    return render_template("predict.html")
+
+
+# ---------------- TEXT TO SPEECH ----------------
+def speech_text(data, labelled=True):
+    parts = [
+        ("Disease Prediction", data.get("prediction")),
+        ("Description", data.get("description")),
+        ("Symptoms", data.get("symptoms")),
+        ("Treatment", data.get("treatment")),
+        ("Prevention", data.get("prevention")),
+    ]
+    sentences = []
+    for label, value in parts:
+        text = as_text(value)
+        if text:
+            sentences.append(f"{label}: {text}." if labelled else f"{text}.")
+    return " ".join(sentences)
+
+
+@app.route("/text_to_speech", methods=["POST"])
+def text_to_speech():
+    if "user" not in session:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify({"success": True, "audio_url": make_speech(speech_text(data), "en")})
+    except Exception as e:
+        print(f"TTS Error: {e}")
+        return jsonify({"error": "Speech generation failed. Please try again."}), 500
+
+
+# ---------------- TRANSLATE TEXT ----------------
+SUPPORTED_LANGUAGES = {"hi", "bn", "mr", "bho"}
+
+
+@app.route("/translate_text", methods=["POST"])
+def translate_text():
+    if "user" not in session:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json(silent=True) or {}
+    target_lang = data.get("target_lang", "hi")
+    if target_lang not in SUPPORTED_LANGUAGES:
+        return jsonify({"error": "Unsupported language."}), 400
+
+    translator = GoogleTranslator(source="en", target=target_lang)
+
+    # Everything goes out in ONE request, one item per line: Google allows
+    # only ~5 requests per second, and one request per field hit that limit.
+    symptoms = [as_text(s) for s in data.get("symptoms") or []]
+    fields = ["prediction", "description", "treatment", "prevention"]
+    lines = [as_text(data.get(k)) for k in fields] + symptoms
+    lines = [" ".join(line.split()) or "-" for line in lines]  # one line each, none empty
+
+    try:
+        result = translator.translate("\n".join(lines)).split("\n")
+        if len(result) != len(lines):  # line structure lost: translate one by one
+            result = []
+            for line in lines:
+                result.append(translator.translate(line))
+                time.sleep(0.25)
+        result = ["" if src == "-" else out.strip() for src, out in zip(lines, result)]
+
+        translated = dict(zip(fields, result[:len(fields)]))
+        translated["symptoms"] = result[len(fields):]
+        return jsonify({"success": True, "translated": translated})
+    except Exception as e:
+        print(f"Translation Error: {e}")
+        return jsonify({"error": "Translation service temporarily unavailable. Please try again."}), 500
+
+
+# ---------------- TRANSLATED TEXT TO SPEECH ----------------
+@app.route("/translated_speech", methods=["POST"])
+def translated_speech():
+    if "user" not in session:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data = request.get_json(silent=True) or {}
+    # gTTS has no Bhojpuri voice, so Bhojpuri text is read with the Hindi voice.
+    lang_map = {"hi": "hi", "bn": "bn", "mr": "mr", "bho": "hi"}
+    speech_lang = lang_map.get(data.get("target_lang"), "hi")
+
+    try:
+        audio_url = make_speech(speech_text(data, labelled=False), speech_lang)
+        return jsonify({"success": True, "audio_url": audio_url})
+    except Exception as e:
+        print(f"TTS Error: {e}")
+        return jsonify({"error": "Speech generation failed. Please try again."}), 500
+
+
+# ---------------- EXTRA PAGES ----------------
+@app.route("/about")
+def about():
+    return render_template("about.html")
+
+
+@app.route("/blogs")
+def blogs():
+    return render_template("blogs.html")
+
+
+@app.route("/contact")
+def contact():
+    return render_template("contact.html")
+
+
+# ---------------- FEEDBACK SUBMIT ----------------
+@app.route("/submit_feedback", methods=["POST"])
+def submit_feedback():
+    row = [request.form.get(k, "").strip() for k in ("name", "email", "subject", "message")]
+    with open(FEEDBACK_FILE, "a", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerow(row)
+
+    flash("Your message has been sent successfully! ✅", "success")
+    return redirect(url_for("contact"))
+
+
+@app.errorhandler(413)
+def too_large(_):
+    flash("That file is too large. The limit is 8 MB.", "error")
+    return redirect(url_for("predict_page"))
+
+
+# ---------------- RUN APP ----------------
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=os.environ.get("FLASK_DEBUG") == "1")

@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.env
+venv/
+myenv/
+.venv/
+*.ipynb
+.ipynb_checkpoints/
+
+# Created at runtime - contain user data, never commit
+users.db
+feedback.csv
+static/uploads/
+static/audio/
