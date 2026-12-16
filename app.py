@@ -419,9 +419,67 @@ GOOGLE_RETRY_AFTER_SECONDS = 10 * 60
 _google_blocked_until = 0.0
 
 
+def _load_builtin_translations():
+    """Ready-made translations of every fixed text the app shows (disease names,
+    descriptions, symptoms, treatment, prevention), from translations/<lang>.json.
+    Returns {lang: {english: translated}}. These need no network, so translation
+    keeps working when the free online services block the server."""
+    with open("disease_info.json", encoding="utf-8") as f:
+        english = json.load(f)
+    tables = {}
+    for lang in SUPPORTED_LANGUAGES:
+        path = os.path.join("translations", f"{lang}.json")
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            tr = json.load(f)
+        table = {" ".join(k.split()): v for k, v in tr.get("ui", {}).items()}
+        for cls, name in tr.get("names", {}).items():
+            if cls in DISPLAY_NAMES:
+                table[DISPLAY_NAMES[cls]] = name
+        for cls, info in tr.get("diseases", {}).items():
+            src = english.get(cls) or {}
+            if src.get("description") and info.get("description"):
+                table[" ".join(src["description"].split())] = info["description"]
+            for key in ("symptoms", "treatment", "prevention"):
+                for en, out in zip(src.get(key) or [], info.get(key) or []):
+                    table[" ".join(en.split())] = out
+        tables[lang] = table
+    return tables
+
+
+BUILTIN_TRANSLATIONS = _load_builtin_translations()
+
+
+def _builtin_lookup(line, target_lang):
+    table = BUILTIN_TRANSLATIONS.get(target_lang) or {}
+    if line in table:
+        return table[line]
+    # Lists arrive joined with "; " (see as_text). Items can contain "; " too,
+    # so take the longest known item at each position.
+    out, rest = [], line
+    while rest:
+        match = None
+        for i in range(len(rest), 0, -1):
+            if (i == len(rest) or rest.startswith("; ", i)) and rest[:i] in table:
+                match = i
+                break
+        if match is None:
+            return None
+        out.append(table[rest[:match]])
+        rest = rest[match + 2:]
+    return "; ".join(out)
+
+
 def translate_lines(lines, target_lang):
-    """Translate a list of English strings. Uses Google first; if Google refuses
-    (it often rate-limits cloud servers), falls back to the MyMemory API."""
+    """Translate a list of English strings. Uses the built-in translations first,
+    then Google; if Google refuses (it often rate-limits cloud servers), falls back
+    to the MyMemory API."""
+    for line in lines:
+        if line and (target_lang, line) not in _translation_cache:
+            out = _builtin_lookup(line, target_lang)
+            if out is not None:
+                _translation_cache[(target_lang, line)] = out
     todo = [line for line in dict.fromkeys(lines) if line and (target_lang, line) not in _translation_cache]
     if todo:
         global _google_blocked_until

@@ -304,6 +304,7 @@
           </select>
           <button class="translate-btn" onclick="translateContent()">Translate</button>
         </div>
+        <p id="statusMessage" role="alert" style="display: none; margin: 12px 0; padding: 10px 14px; border-radius: 8px; background: #fdecea; color: #8a1c14;"></p>
 
         <div id="translatedContent" class="translated-content">
           <h2 id="transPrediction"></h2>
@@ -337,6 +338,15 @@
 
         let isPlaying = false;
         let audioGenerated = false;
+
+        // Show errors on the page (pop-up alerts are blocked in some browsers)
+        function showMessage(text) {
+          const box = document.getElementById('statusMessage');
+          box.textContent = text;
+          box.style.display = 'block';
+          clearTimeout(box._hideTimer);
+          box._hideTimer = setTimeout(() => { box.style.display = 'none'; }, 8000);
+        }
 
         // Store translated data
         let translatedData = {};
@@ -390,14 +400,14 @@
                 isPlaying = false;
               };
             } else {
-              alert('Error generating speech: ' + data.error);
+              showMessage('Error generating speech: ' + data.error);
               btn.disabled = false;
               btn.textContent = '🔊 Speak Details';
             }
           })
           .catch(error => {
             console.error('Error:', error);
-            alert('Failed to generate speech');
+            showMessage('Failed to generate speech');
             btn.disabled = false;
             btn.textContent = '🔊 Speak Details';
           });
@@ -409,7 +419,7 @@
           selectedLanguage = langSelect.value;
 
           if (!selectedLanguage) {
-            alert('Please select a language first!');
+            showMessage('Please select a language first!');
             return;
           }
 
@@ -471,14 +481,14 @@
               translateBtn.disabled = false;
               translateBtn.textContent = 'Translate';
             } else {
-              alert('Translation failed: ' + data.error);
+              showMessage('Translation failed: ' + data.error);
               translateBtn.disabled = false;
               translateBtn.textContent = 'Translate';
             }
           })
           .catch(error => {
             console.error('Error:', error);
-            alert('Failed to translate content');
+            showMessage('Failed to translate content');
             translateBtn.disabled = false;
             translateBtn.textContent = 'Translate';
           });
@@ -540,14 +550,14 @@
                 isTransPlaying = false;
               };
             } else {
-              alert('Error generating speech: ' + data.error);
+              showMessage('Error generating speech: ' + data.error);
               btn.disabled = false;
               btn.textContent = '🔊 Speak Translation';
             }
           })
           .catch(error => {
             console.error('Error:', error);
-            alert('Failed to generate speech');
+            showMessage('Failed to generate speech');
             btn.disabled = false;
             btn.textContent = '🔊 Speak Translation';
           });
